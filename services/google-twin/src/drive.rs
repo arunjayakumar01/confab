@@ -3,7 +3,8 @@
 //! `name='...'`, `files.get` with `alt=media`, a `multipart/related` create and a media update;
 //! and the user's Drive (needs the `drive` scope): `files.list` with a `q` of `and`-joined
 //! terms, folder create, upload into a folder, metadata `PATCH` with `addParents` /
-//! `removeParents`, `export` as PDF and `drives.list`. Bearer required, Google-shaped errors.
+//! `removeParents`, `export` as PDF, `drives.list`, and sharing through
+//! `permissions` (list, create, update the role, delete) for people and link access. Bearer required, Google-shaped errors.
 
 use crate::auth::Caller;
 use crate::chat::boundary_of;
@@ -30,6 +31,14 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/drive/v3/files", get(list_files).post(create_metadata))
         .route("/drive/v3/files/{id}", get(get_file).patch(patch_file))
         .route("/drive/v3/files/{id}/export", get(export_file))
+        .route(
+            "/drive/v3/files/{id}/permissions",
+            get(list_permissions).post(create_permission),
+        )
+        .route(
+            "/drive/v3/files/{id}/permissions/{pid}",
+            patch(update_permission).delete(delete_permission),
+        )
         .route("/drive/v3/drives", get(list_drives))
         .route("/upload/drive/v3/files", post(create_file))
         .route("/upload/drive/v3/files/{id}", patch(update_file))
@@ -450,7 +459,7 @@ async fn patch_file(
         .filter(|f| f.visible_to(&caller.user))
         .cloned()
         .ok_or_else(|| not_found(&id))?;
-    let editor = file.owner == caller.user || file.drive_id.is_some();
+    let editor = file.can_edit(&caller.user);
     let edits = patch.name.is_some() || patch.trashed.is_some() || q.contains_key("addParents");
     if edits && !editor {
         return Err(ApiError::permission_denied(
@@ -713,4 +722,195 @@ mod tests {
         assert!(pdf.starts_with(b"%PDF-1.4"));
         assert!(pdf.ends_with(b"%%EOF\n"));
     }
+}
+
+// ----- sharing -----
+
+/// A permission id: the user's number (`users/1002` is `1002`), or `anyoneWithLink`.
+fn permission_id(user: &str) -> String {
+    if user == "anyone" {
+        "anyoneWithLink".into()
+    } else {
+        user.trim_start_matches("users/").to_string()
+    }
+}
+
+fn permission_user(pid: &str) -> String {
+    if pid == "anyoneWithLink" {
+        "anyone".into()
+    } else {
+        format!("users/{pid}")
+    }
+}
+
+fn person_permission(st: &Store, user: &str, role: &str) -> serde_json::Value {
+    let u = st.users.get(user);
+    serde_json::json!({
+        "kind": "drive#permission",
+        "id": permission_id(user),
+        "type": "user",
+        "role": role,
+        "emailAddress": u.and_then(|u| u.email.clone()).unwrap_or_default(),
+        "displayName": u.and_then(|u| u.display_name.clone()).unwrap_or_default(),
+        "photoLink": u.and_then(|u| u.avatar_url.clone()),
+    })
+}
+
+fn link_permission(role: &str) -> serde_json::Value {
+    serde_json::json!({
+        "kind": "drive#permission", "id": "anyoneWithLink", "type": "anyone",
+        "role": role, "allowFileDiscovery": false,
+    })
+}
+
+/// The file, if the caller sees it; sharing changes also need the caller to be an editor.
+fn shared_file(st: &Store, caller: &str, id: &str, write: bool) -> ApiResult<DriveFile> {
+    let f = st
+        .drive_files
+        .get(id)
+        .filter(|f| f.visible_to(caller))
+        .ok_or_else(|| not_found(id))?;
+    if write && !f.can_edit(caller) {
+        return Err(ApiError::permission_denied(
+            "The user does not have sufficient permissions for this file.",
+        ));
+    }
+    Ok(f.clone())
+}
+
+fn check_role(role: &str) -> ApiResult<()> {
+    if matches!(role, "reader" | "commenter" | "writer") {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument(format!(
+            "Invalid permission role: {role}"
+        )))
+    }
+}
+
+/// `GET /drive/v3/files/{id}/permissions`: the owner, each person, and link access.
+async fn list_permissions(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    caller.require(DRIVE_SCOPE)?;
+    let st = state.read();
+    let f = shared_file(&st, &caller.user, &id, false)?;
+    let mut out = Vec::new();
+    if f.drive_id.is_none() {
+        out.push(person_permission(&st, &f.owner, "owner"));
+    }
+    for u in &f.shared_with {
+        out.push(person_permission(&st, u, f.role_of(u).unwrap_or("reader")));
+    }
+    if let Some(r) = &f.link_role {
+        out.push(link_permission(r));
+    }
+    Ok(Json(
+        serde_json::json!({ "kind": "drive#permissionList", "permissions": out }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NewPermission {
+    #[serde(rename = "type")]
+    kind: String,
+    role: String,
+    email_address: Option<String>,
+}
+
+/// `POST /drive/v3/files/{id}/permissions`: share with a twin user by email, or with
+/// anyone who has the link. Folders share everything inside them, as in Drive.
+async fn create_permission(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<String>,
+    Json(p): Json<NewPermission>,
+) -> ApiResult<Json<serde_json::Value>> {
+    caller.require(DRIVE_SCOPE)?;
+    check_role(&p.role)?;
+    let mut st = state.write();
+    let f = shared_file(&st, &caller.user, &id, true)?;
+    let user = match p.kind.as_str() {
+        "anyone" => "anyone".to_string(),
+        "user" => {
+            let email = p.email_address.unwrap_or_default().to_lowercase();
+            st.users
+                .iter()
+                .find(|(_, u)| u.email.as_deref().map(str::to_lowercase) == Some(email.clone()))
+                .map(|(k, _)| k.clone())
+                .ok_or_else(|| {
+                    ApiError::invalid_argument(format!("No Google account found for {email}."))
+                })?
+        }
+        other => {
+            return Err(ApiError::invalid_argument(format!(
+                "Unsupported permission type: {other}"
+            )))
+        }
+    };
+    if user == f.owner {
+        return Err(ApiError::invalid_argument("The owner already has access."));
+    }
+    st.set_access(&id, &user, Some(&p.role));
+    Ok(Json(if user == "anyone" {
+        link_permission(&p.role)
+    } else {
+        person_permission(&st, &user, &p.role)
+    }))
+}
+
+#[derive(Deserialize)]
+struct RolePatch {
+    role: String,
+}
+
+/// `PATCH /drive/v3/files/{id}/permissions/{pid}`: change a role.
+async fn update_permission(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path((id, pid)): Path<(String, String)>,
+    Json(p): Json<RolePatch>,
+) -> ApiResult<Json<serde_json::Value>> {
+    caller.require(DRIVE_SCOPE)?;
+    check_role(&p.role)?;
+    let mut st = state.write();
+    let f = shared_file(&st, &caller.user, &id, true)?;
+    let user = permission_user(&pid);
+    let has = if user == "anyone" {
+        f.link_role.is_some()
+    } else {
+        f.shared_with.contains(&user)
+    };
+    if !has {
+        return Err(not_found(&pid));
+    }
+    st.set_access(&id, &user, Some(&p.role));
+    Ok(Json(if user == "anyone" {
+        link_permission(&p.role)
+    } else {
+        person_permission(&st, &user, &p.role)
+    }))
+}
+
+/// `DELETE /drive/v3/files/{id}/permissions/{pid}`: remove access (204). People may
+/// remove themselves from a file shared with them.
+async fn delete_permission(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path((id, pid)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    caller.require(DRIVE_SCOPE)?;
+    let user = permission_user(&pid);
+    let mut st = state.write();
+    let f = shared_file(&st, &caller.user, &id, user != caller.user)?;
+    if user == f.owner {
+        return Err(ApiError::invalid_argument(
+            "The owner's access cannot be removed.",
+        ));
+    }
+    st.set_access(&id, &user, None);
+    Ok(StatusCode::NO_CONTENT)
 }

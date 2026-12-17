@@ -928,6 +928,84 @@ impl Google {
         .await
     }
 
+    /// `permissions.list`: who can open a file and how.
+    pub async fn drive_permissions(&self, id: &str) -> Result<serde_json::Value, ApiError> {
+        let url = format!("{}/files/{}/permissions", self.drive_base, path_segment(id));
+        self.call_json(None, false, |c| {
+            c.get(&url).query(&[
+                ("supportsAllDrives", "true"),
+                ("fields", DRIVE_PERMISSION_FIELDS),
+            ])
+        })
+        .await
+    }
+
+    /// `permissions.create`: share with a person or group (`email`), or with anyone
+    /// who has the link (`email` = None). Google emails the person when `notify` is set.
+    pub async fn drive_share(
+        &self,
+        id: &str,
+        email: Option<&str>,
+        role: &str,
+        notify: bool,
+        message: Option<&str>,
+    ) -> Result<serde_json::Value, ApiError> {
+        let body = drive_permission_body(email, role).map_err(|m| ApiError {
+            status: 400,
+            message: m,
+        })?;
+        let url = format!("{}/files/{}/permissions", self.drive_base, path_segment(id));
+        let notify = (notify && email.is_some()).to_string();
+        self.call_json(None, true, |c| {
+            let mut r = c.post(&url).query(&[
+                ("supportsAllDrives", "true"),
+                ("sendNotificationEmail", notify.as_str()),
+                ("fields", "id,type,role,emailAddress,displayName,photoLink"),
+            ]);
+            if let Some(m) = message.filter(|m| !m.trim().is_empty() && notify == "true") {
+                r = r.query(&[("emailMessage", m)]);
+            }
+            r.json(&body)
+        })
+        .await
+    }
+
+    /// `permissions.update` of a role, or `permissions.delete` when `role` is None.
+    pub async fn drive_set_role(
+        &self,
+        id: &str,
+        permission_id: &str,
+        role: Option<&str>,
+    ) -> Result<serde_json::Value, ApiError> {
+        let url = format!(
+            "{}/files/{}/permissions/{}",
+            self.drive_base,
+            path_segment(id),
+            path_segment(permission_id)
+        );
+        match role {
+            None => {
+                self.call_json(None, true, |c| {
+                    c.delete(&url).query(&[("supportsAllDrives", "true")])
+                })
+                .await
+            }
+            Some(role) => {
+                let body = drive_permission_body(None, role).map_err(|m| ApiError {
+                    status: 400,
+                    message: m,
+                })?;
+                let body = serde_json::json!({ "role": body["role"] });
+                self.call_json(None, true, |c| {
+                    c.patch(&url)
+                        .query(&[("supportsAllDrives", "true")])
+                        .json(&body)
+                })
+                .await
+            }
+        }
+    }
+
     /// The URL that serves a file's bytes: Google Docs, Sheets and Slides are exported
     /// as PDF, everything else is downloaded as stored.
     pub fn drive_content_url(&self, id: &str, mime: &str) -> String {
@@ -1463,6 +1541,24 @@ const DRIVE_FILE_FIELDS: &str = "id,name,mimeType,parents,starred,trashed,modifi
 const DRIVE_FOLDER: &str = "application/vnd.google-apps.folder";
 
 /// Only the metadata the Drive view may change goes to Google.
+const DRIVE_PERMISSION_FIELDS: &str =
+    "permissions(id,type,role,emailAddress,displayName,photoLink,domain,deleted)";
+
+/// The body of a new permission. Only the three sharing roles are allowed: owner
+/// transfer and organizer roles stay in Google Drive itself.
+fn drive_permission_body(email: Option<&str>, role: &str) -> Result<serde_json::Value, String> {
+    if !matches!(role, "reader" | "commenter" | "writer") {
+        return Err(format!("unsupported role {role:?}"));
+    }
+    Ok(match email.map(str::trim) {
+        Some(e) if e.contains('@') => {
+            serde_json::json!({ "type": "user", "role": role, "emailAddress": e })
+        }
+        Some(e) => return Err(format!("{e:?} is not an email address")),
+        None => serde_json::json!({ "type": "anyone", "role": role, "allowFileDiscovery": false }),
+    })
+}
+
 fn drive_patch_body(patch: &serde_json::Value) -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for key in ["name", "starred", "trashed"] {
@@ -1814,6 +1910,20 @@ mod tests {
         assert!(text.ends_with("Content-Type: application/json\r\n\r\n{}\r\n--b--\r\n"));
         let bin = multipart_related("b", "{}", "image/png", &[0x89, 0x00, 0xff]);
         assert!(bin.windows(3).any(|w| w == [0x89, 0x00, 0xff]));
+    }
+
+    #[test]
+    fn drive_permission_bodies() {
+        assert_eq!(
+            drive_permission_body(Some(" a@b.c "), "writer").unwrap(),
+            serde_json::json!({ "type": "user", "role": "writer", "emailAddress": "a@b.c" })
+        );
+        assert_eq!(
+            drive_permission_body(None, "reader").unwrap()["type"],
+            "anyone"
+        );
+        assert!(drive_permission_body(None, "owner").is_err());
+        assert!(drive_permission_body(Some("bob"), "reader").is_err());
     }
 
     #[test]

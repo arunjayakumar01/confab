@@ -98,7 +98,7 @@ Google Tasks is built in, and any message can become a task. Notes are saved pri
 
 | | |
 | --- | --- |
-| **Google Drive** | Browse My Drive, Shared with me, shared drives, Starred, Recent and the bin. Pin folders to the side, search, upload by drop, make folders, rename, move, star, and restore from the bin |
+| **Google Drive** | Browse My Drive, Shared with me, shared drives, Starred, Recent and the bin. Pin folders to the side, search, upload by drop, make folders, rename, move, star, restore from the bin, and share with people or by link |
 | **Files** | Preview PDFs, Word documents, spreadsheets, zip archives, code, video and audio without leaving the app. Google Docs, Sheets and Slides preview as PDF |
 | **Several accounts** | Keep Google accounts side by side, each with its own unread badge |
 | **Status** | Set your status and do not disturb here, and Gmail and Chat show the same thing |

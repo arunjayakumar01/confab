@@ -56,7 +56,7 @@ export interface State {
     connected?: boolean; connecting: boolean;
     where: DriveWhere; trail: DriveFolder[]; items: DriveItem[]; nextPageToken?: string; loading: boolean; error?: string;
     drives: SharedDrive[]; pins: DriveFolder[]; query: string; uploading: number;
-    renaming?: DriveItem; moving?: DriveItem; newFolder: boolean;
+    renaming?: DriveItem; moving?: DriveItem; sharing?: DriveItem; newFolder: boolean;
   };
   huddles: Record<string, string[]>; // space -> users in a Confab voice huddle, from the relay
   /** The huddle I am in: Meet-backed (Google's own, open in the browser, who is in from the Meet API) or Confab voice. */

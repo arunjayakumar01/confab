@@ -1646,6 +1646,11 @@ export async function driveCopyLink(item: DriveItem): Promise<void> {
   try { await navigator.clipboard.writeText(item.webViewLink); toast("Link copied"); } catch { toast("Could not copy the link"); }
 }
 
-export function driveUi(p: Partial<Pick<State["drive"], "renaming" | "moving" | "newFolder" | "query">>): void {
+/** After a sharing change: the list's shared badge follows who else has access. */
+export function driveMarkShared(id: string, shared: boolean): void {
+  setDrive({ items: D().items.map((i) => (i.id === id ? { ...i, shared } : i)) });
+}
+
+export function driveUi(p: Partial<Pick<State["drive"], "renaming" | "moving" | "sharing" | "newFolder" | "query">>): void {
   setDrive(p);
 }

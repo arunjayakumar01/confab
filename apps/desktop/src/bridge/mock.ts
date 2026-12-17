@@ -7,7 +7,7 @@ import { strToU8, zipSync } from "fflate";
 import * as XLSX from "xlsx";
 import { uuid } from "../lib/ids";
 import { FOLDER, isGoogleFile } from "../lib/drive";
-import type { DriveItem, DriveWhere, SharedDrive } from "../bridge-types";
+import type { DriveItem, DrivePermission, DriveWhere, SharedDrive } from "../bridge-types";
 import { webNotify } from "./browser";
 
 const ME = "users/1001";
@@ -817,7 +817,7 @@ const DOC = "application/vnd.google-apps.document";
 const SHEET = "application/vnd.google-apps.spreadsheet";
 const SLIDES = "application/vnd.google-apps.presentation";
 
-function mockDrive(): Pick<Bridge, "driveStatus" | "driveConnect" | "driveList" | "driveDrives" | "driveCreateFolder" | "driveUpload" | "driveUpdate" | "driveContentUrl"> {
+function mockDrive(): Pick<Bridge, "driveStatus" | "driveConnect" | "driveList" | "driveDrives" | "driveCreateFolder" | "driveUpload" | "driveUpdate" | "driveContentUrl" | "drivePermissions" | "driveShare" | "driveSetRole"> {
   const me = USERS[ME]!;
   const priya = USERS["users/1002"]!;
   const owner = (u: User) => [{ displayName: u.displayName, emailAddress: u.email, me: u.name === ME }];
@@ -842,6 +842,16 @@ function mockDrive(): Pick<Bridge, "driveStatus" | "driveConnect" | "driveList" 
     if (o.data) bytes.set(id, o.data);
     return id;
   };
+  // Sharing beyond the owner, per item; folders pass it down to what is inside, as Drive does.
+  const perms = new Map<string, DrivePermission[]>();
+  const person = (u: User, role: DrivePermission["role"]): DrivePermission => ({ id: u.name.replace("users/", ""), type: "user", role, emailAddress: u.email, displayName: u.displayName });
+  const tree = (id: string): string[] => [id, ...items.filter((i) => i.parents?.includes(id)).flatMap((i) => tree(i.id))];
+  const permsOf = (f: DriveItem): DrivePermission[] => [
+    ...(f.owners?.[0] ? [person(Object.values(USERS).find((u) => u.email === f.owners![0]!.emailAddress) ?? me, "owner")] : []),
+    ...(f.owners?.[0] && !f.owners[0].me ? [person(me, "reader")] : []),
+    ...(perms.get(f.id) ?? []),
+  ];
+  const syncShared = (id: string) => { const f = find(id); f.shared = (perms.get(id)?.length ?? 0) > 0 || !!(f.owners?.[0] && !f.owners[0].me); };
   const txt = (s: string, type = "text/plain") => `data:${type};base64,${btoa(s)}`;
   const projects = add("Projects", FOLDER, "root", { starred: true });
   const payments = add("Payments revamp", FOLDER, projects);
@@ -910,6 +920,32 @@ function mockDrive(): Pick<Bridge, "driveStatus" | "driveConnect" | "driveList" 
       }
       f.modifiedTime = new Date().toISOString();
       return { ...f };
+    },
+    async drivePermissions(id) { await wait(); return permsOf(find(id)).map((x) => ({ ...x })); },
+    async driveShare(id, email, role, _notify) {
+      await wait(250);
+      const f = find(id);
+      if (!f.capabilities?.canEdit) throw new Error("The user does not have sufficient permissions for this file.");
+      const e = email?.trim().toLowerCase();
+      if (e !== undefined && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)) throw new Error(`${email} is not an email address`);
+      const known = e ? Object.values(USERS).find((u) => u.email?.toLowerCase() === e) : undefined;
+      const p: DrivePermission = !e ? { id: "anyoneWithLink", type: "anyone", role }
+        : known ? person(known, role) : { id: `p-${e}`, type: "user", role, emailAddress: e };
+      if (p.type === "user" && permsOf(f).some((x) => x.role === "owner" && x.emailAddress?.toLowerCase() === e)) throw new Error("The owner already has access.");
+      for (const t of tree(id)) {
+        perms.set(t, [...(perms.get(t) ?? []).filter((x) => x.id !== p.id), p]);
+        syncShared(t);
+      }
+      return { ...p };
+    },
+    async driveSetRole(id, pid, role) {
+      await wait(200);
+      if (!find(id).capabilities?.canEdit) throw new Error("The user does not have sufficient permissions for this file.");
+      for (const t of tree(id)) {
+        const list = perms.get(t) ?? [];
+        perms.set(t, role ? list.map((x) => (x.id === pid ? { ...x, role } : x)) : list.filter((x) => x.id !== pid));
+        syncShared(t);
+      }
     },
     async driveContentUrl(item) {
       await wait(60);

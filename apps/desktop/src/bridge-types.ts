@@ -169,6 +169,18 @@ export interface DriveItem {
   shortcutDetails?: { targetId: string; targetMimeType?: string };
   capabilities?: { canEdit?: boolean; canRename?: boolean; canTrash?: boolean; canAddChildren?: boolean; canDownload?: boolean };
 }
+/** Who can open a Drive file: a person or group, a whole domain, or anyone with the link. */
+export interface DrivePermission {
+  id: string;
+  type: "user" | "group" | "domain" | "anyone";
+  role: DriveRole | "owner" | "organizer" | "fileOrganizer";
+  emailAddress?: string;
+  displayName?: string;
+  photoLink?: string;
+  domain?: string;
+  deleted?: boolean;
+}
+export type DriveRole = "reader" | "commenter" | "writer";
 export interface SharedDrive { id: string; name: string }
 export interface DrivePage { files: DriveItem[]; nextPageToken?: string }
 /** What the Drive view shows: a place, a folder (in a shared drive when `driveId` is set), or a search. */
@@ -272,6 +284,10 @@ export interface Bridge {
   driveUpdate(id: string, patch: { name?: string; starred?: boolean; trashed?: boolean }, move?: { add: string; remove: string }): Promise<DriveItem>;
   /** A URL the viewer and Save can load: the bytes, or a PDF export of a Google Docs file. */
   driveContentUrl(item: DriveItem): Promise<string>;
+  /** Sharing: who has access, adding a person (`email`) or link access (`email` null), and changing or removing (`role` null) one. */
+  drivePermissions(id: string): Promise<DrivePermission[]>;
+  driveShare(id: string, email: string | null, role: DriveRole, notify: boolean, message?: string): Promise<DrivePermission>;
+  driveSetRole(id: string, permissionId: string, role: DriveRole | null): Promise<void>;
   /** Google Meet: a new meeting space, who is in a running one, and the huddle message Google Chat understands. */
   createMeet(): Promise<MeetSpace>;
   meetStatus(code: string): Promise<MeetStatus>;

@@ -3,7 +3,7 @@ import { UserAttentionType, getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { Account, Attachment, AuthStatus, Availability, Bridge, CalEvent, CalendarEntry, ClientMsg, DriveItem, DrivePage, EventsPage, LinkPreview, MeetSpace, MeetStatus, Membership, Message, Page, ServerMsg, ShellEvent, SharedDrive, Space, Task, User } from "../bridge-types";
+import type { Account, Attachment, AuthStatus, Availability, Bridge, CalEvent, CalendarEntry, ClientMsg, DriveItem, DrivePermission, DrivePage, EventsPage, LinkPreview, MeetSpace, MeetStatus, Membership, Message, Page, ServerMsg, ShellEvent, SharedDrive, Space, Task, User } from "../bridge-types";
 import { driveQuery } from "../lib/drive";
 
 type Listener = (m: ServerMsg | ShellEvent) => void;
@@ -152,6 +152,9 @@ export function createDesktopBridge(): Bridge {
     driveUploadPath: (path, parent) => invoke<DriveItem>("drive_upload", { path, parent }),
     driveUpdate: (id, patch, move) => invoke<DriveItem>("drive_update", { id, patch, addParents: move?.add ?? null, removeParents: move?.remove ?? null }),
     driveContentUrl: (item) => invoke<string>("drive_content_url", { id: item.id, mime: item.mimeType }),
+    drivePermissions: (id) => invoke<{ permissions?: DrivePermission[] }>("drive_permissions", { id }).then((r) => r.permissions ?? []),
+    driveShare: (id, email, role, notify, message) => invoke<DrivePermission>("drive_share", { id, email, role, notify, message: message ?? null }),
+    driveSetRole: (id, permissionId, role) => invoke<unknown>("drive_set_role", { id, permissionId, role }).then(() => undefined),
     createMeet: () => invoke<MeetSpace>("create_meet"),
     meetStatus: (code) => invoke<MeetStatus>("meet_status", { code }),
     postHuddle: (space, meetingUri, meetingCode, mentionAll) => invoke<Message>("post_huddle", { space, meetingUri, meetingCode, mentionAll: !!mentionAll }),

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { DriveItem, DriveWhere } from "../bridge-types";
+import type { DriveItem, DrivePermission, DriveRole, DriveWhere } from "../bridge-types";
 import {
   closeFeed, connectDrive, driveCopyLink, driveDownload, driveGo, driveLoad, driveMove, driveNewFolder, driveOpen, driveOpenFolder,
-  driveParent, driveRename, driveRestore, driveStar, driveTogglePin, driveTrash, driveUi, driveUploadFiles, openExternal,
+  driveMarkShared, driveParent, driveRename, driveRestore, driveStar, driveTogglePin, driveTrash, driveUi, driveUploadFiles, openExternal, toast,
 } from "../actions";
 import { getBridge } from "../bridge";
 import { FOLDER, humanSize, isFolder, targetId } from "../lib/drive";
@@ -124,6 +124,7 @@ export function DriveView() {
       {d.newFolder && <NameDialog title="New folder" initial="Untitled folder" action="Create" onClose={() => driveUi({ newFolder: false })} onSave={(n) => driveNewFolder(n)} />}
       {d.renaming && <NameDialog title="Rename" initial={d.renaming.name} action="Rename" onClose={() => driveUi({ renaming: undefined })} onSave={(n) => driveRename(d.renaming!, n)} />}
       {d.moving && <MoveDialog item={d.moving} onClose={() => driveUi({ moving: undefined })} />}
+      {d.sharing && <ShareDialog item={d.sharing} onClose={() => driveUi({ sharing: undefined })} />}
     </Shell>
   );
 }
@@ -247,7 +248,7 @@ function ItemMenu({ item, x, y, onClose }: { item: DriveItem; x: number; y: numb
       {item.webViewLink && <button type="button" role="menuitem" className="menu__item" onClick={go(() => void openExternal(item.webViewLink!))}><Icon n="external" />Open in Google Drive</button>}
       {!folder && can.canDownload !== false && <button type="button" role="menuitem" className="menu__item" onClick={go(() => void driveDownload(item))}><Icon n="download" />Download</button>}
       {item.webViewLink && <button type="button" role="menuitem" className="menu__item" onClick={go(() => void driveCopyLink(item))}><Icon n="link" />Copy link</button>}
-      {item.webViewLink && <button type="button" role="menuitem" className="menu__item" onClick={go(() => void openExternal(item.webViewLink!))}><Icon n="users" />Share in Google Drive</button>}
+      <button type="button" role="menuitem" className="menu__item" onClick={go(() => driveUi({ sharing: item }))}><Icon n="users" />Share</button>
       <div className="menu__sep" />
       {folder && <button type="button" role="menuitem" className="menu__item" onClick={go(() => driveTogglePin({ id: targetId(item), name: item.name, driveId: item.driveId }))}><Icon n="pin" />{pinned ? "Unpin" : "Pin to the side"}</button>}
       <button type="button" role="menuitem" className="menu__item" onClick={go(() => void driveStar(item))}><Icon n="star" />{item.starred ? "Remove from Starred" : "Add to Starred"}</button>
@@ -332,6 +333,129 @@ function MoveDialog({ item, onClose }: { item: DriveItem; onClose: () => void })
       <div className="dialog__actions">
         <button type="button" className="btn" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className="btn btn--primary" disabled={busy || already} onClick={move}>{busy ? "Moving…" : already ? "Already here" : `Move to ${dest.name}`}</button>
+      </div>
+    </Modal>
+  );
+}
+
+const ROLES: { role: DriveRole; label: string }[] = [
+  { role: "reader", label: "Viewer" },
+  { role: "commenter", label: "Commenter" },
+  { role: "writer", label: "Editor" },
+];
+const roleLabel = (r: DrivePermission["role"]) => ROLES.find((x) => x.role === r)?.label ?? (r === "owner" ? "Owner" : "Manager");
+const emailsIn = (s: string) => s.split(/[\s,;]+/).map((e) => e.trim()).filter(Boolean);
+
+/** Who has access to a file or folder, adding people by email, roles, and link access. */
+function ShareDialog({ item, onClose }: { item: DriveItem; onClose: () => void }) {
+  const me = useStore((s) => s.auth.user);
+  const [perms, setPerms] = useState<DrivePermission[]>();
+  const [to, setTo] = useState("");
+  const [role, setRole] = useState<DriveRole>("reader");
+  const [notify, setNotify] = useState(true);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const ref = useRef<HTMLInputElement>(null);
+  const can = item.capabilities?.canEdit !== false;
+  const folder = isFolder(item);
+
+  const load = async () => {
+    const b = await getBridge();
+    const list = await b.drivePermissions(item.id);
+    setPerms(list.filter((p) => !p.deleted));
+    driveMarkShared(item.id, list.some((p) => p.role !== "owner" && p.emailAddress !== me?.email));
+  };
+  useEffect(() => { ref.current?.focus(); void load().catch((e) => { setPerms([]); setError(String(e)); }); }, [item.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const run = async (work: () => Promise<unknown>, done?: string) => {
+    setBusy(true); setError(undefined);
+    try { await work(); await load(); if (done) toast(done); return true; }
+    catch (e) { setError(String(e).replace(/^Error: /, "")); return false; }
+    finally { setBusy(false); }
+  };
+  const add = (e: FormEvent) => {
+    e.preventDefault();
+    const list = emailsIn(to);
+    if (!list.length || busy) return;
+    void run(async () => {
+      const b = await getBridge();
+      for (const em of list) await b.driveShare(item.id, em, role, notify, message);
+    }, list.length === 1 ? `Shared with ${list[0]}` : `Shared with ${list.length} people`).then((ok) => { if (ok) { setTo(""); setMessage(""); } });
+  };
+  const setOne = (p: DrivePermission, r: DriveRole | null) =>
+    void run(async () => (await getBridge()).driveSetRole(item.id, p.id, r), r ? undefined : p.type === "anyone" ? "Link access turned off" : `Removed ${p.displayName || p.emailAddress}`);
+  const link = perms?.find((p) => p.type === "anyone");
+  const people = perms?.filter((p) => p.type !== "anyone") ?? [];
+  const setLink = (v: string) => {
+    if (v === "restricted") { if (link) setOne(link, null); }
+    else void run(async () => (await getBridge()).driveShare(item.id, null, v as DriveRole, false), "Anyone with the link can open it");
+  };
+
+  return (
+    <Modal title={`Share ${item.name}`} onClose={onClose}>
+      <div className="dialog__body share">
+        {can && (
+          <form className="share__add" onSubmit={add}>
+            <div className="share__row">
+              <input ref={ref} className="share__to" type="text" inputMode="email" autoComplete="email" placeholder="Add people by email" aria-label="Email addresses" value={to} onChange={(e) => setTo(e.target.value)} />
+              <select aria-label="Role for new people" value={role} onChange={(e) => setRole(e.target.value as DriveRole)}>
+                {ROLES.map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
+              </select>
+            </div>
+            {emailsIn(to).length > 0 && (
+              <>
+                <label className="share__check"><input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />Send Google's email to the people you add</label>
+                {notify && <textarea className="share__msg" rows={2} placeholder="Message (optional)" aria-label="Message" value={message} onChange={(e) => setMessage(e.target.value)} />}
+                <div className="share__send"><button type="submit" className="btn btn--primary" disabled={busy}>{busy ? "Sharing…" : "Share"}</button></div>
+              </>
+            )}
+          </form>
+        )}
+        {error && <div className="share__error" role="alert">{error}</div>}
+        <h3 className="share__head">People with access</h3>
+        <ul className="share__people" aria-busy={perms === undefined}>
+          {perms === undefined && <li className="drive__note">Loading…</li>}
+          {people.map((p) => {
+            const self = !!me?.email && p.emailAddress?.toLowerCase() === me.email.toLowerCase();
+            const name = p.displayName || p.emailAddress || p.domain || "Someone";
+            const fixed = !can || p.role === "owner" || p.role === "organizer" || p.role === "fileOrganizer";
+            return (
+              <li key={p.id} className="share__person">
+                <span className="share__avatar" aria-hidden>{p.photoLink ? <img src={p.photoLink} alt="" referrerPolicy="no-referrer" /> : name.slice(0, 1).toUpperCase()}</span>
+                <span className="share__who"><b>{name}{self ? " (you)" : ""}</b>{p.emailAddress && p.displayName && <span>{p.emailAddress}</span>}{p.type === "domain" && <span>Everyone at {p.domain}</span>}</span>
+                {fixed ? <span className="share__role">{roleLabel(p.role)}</span> : (
+                  <select aria-label={`Role for ${name}`} value={p.role} disabled={busy} onChange={(e) => setOne(p, e.target.value === "remove" ? null : (e.target.value as DriveRole))}>
+                    {ROLES.map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
+                    <option value="remove">Remove access</option>
+                  </select>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        <h3 className="share__head">General access</h3>
+        <div className="share__general">
+          <span className="share__avatar share__avatar--link" aria-hidden><Icon n={link ? "link" : "lock"} size={14} /></span>
+          <span className="share__who">
+            {can ? (
+              <select aria-label="General access" value={link ? "anyone" : "restricted"} disabled={busy || perms === undefined} onChange={(e) => setLink(e.target.value === "anyone" ? link?.role ?? "reader" : "restricted")}>
+                <option value="restricted">Restricted</option>
+                <option value="anyone">Anyone with the link</option>
+              </select>
+            ) : <b>{link ? "Anyone with the link" : "Restricted"}</b>}
+            <span>{link ? `Anyone on the internet with the link can ${link.role === "writer" ? "edit" : link.role === "commenter" ? "comment" : "view"}${folder ? ", including everything inside" : ""}.` : "Only people with access can open it."}</span>
+          </span>
+          {link && can && (
+            <select aria-label="Role for anyone with the link" value={link.role} disabled={busy} onChange={(e) => void run(async () => (await getBridge()).driveSetRole(item.id, link.id, e.target.value as DriveRole))}>
+              {ROLES.map((r) => <option key={r.role} value={r.role}>{r.label}</option>)}
+            </select>
+          )}
+        </div>
+        {!can && <div className="drive__note">Only people who can edit it can change who has access.</div>}
+      </div>
+      <div className="dialog__actions">
+        {item.webViewLink && <button type="button" className="btn share__copy" onClick={() => void driveCopyLink(item)}><Icon n="link" size={14} />Copy link</button>}
+        <button type="button" className="btn btn--primary" onClick={onClose}>Done</button>
       </div>
     </Modal>
   );

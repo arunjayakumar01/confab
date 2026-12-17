@@ -493,6 +493,44 @@ pub async fn drive_update(
         .await?)
 }
 
+/// Who a file is shared with.
+#[tauri::command]
+pub async fn drive_permissions(id: String, state: S<'_>) -> Result<serde_json::Value, String> {
+    Ok(state.active().google.drive_permissions(&id).await?)
+}
+
+/// Share a file with a person (`email`) or with anyone who has the link (no `email`).
+#[tauri::command]
+pub async fn drive_share(
+    id: String,
+    email: Option<String>,
+    role: String,
+    notify: bool,
+    message: Option<String>,
+    state: S<'_>,
+) -> Result<serde_json::Value, String> {
+    Ok(state
+        .active()
+        .google
+        .drive_share(&id, email.as_deref(), &role, notify, message.as_deref())
+        .await?)
+}
+
+/// Change someone's role on a file, or remove their access when `role` is null.
+#[tauri::command]
+pub async fn drive_set_role(
+    id: String,
+    permission_id: String,
+    role: Option<String>,
+    state: S<'_>,
+) -> Result<serde_json::Value, String> {
+    Ok(state
+        .active()
+        .google
+        .drive_set_role(&id, &permission_id, role.as_deref())
+        .await?)
+}
+
 /// A `prism-media` URL for a file's bytes (Google Docs exported as PDF), for the viewer and Save.
 #[tauri::command]
 pub async fn drive_content_url(id: String, mime: String, state: S<'_>) -> Result<String, String> {

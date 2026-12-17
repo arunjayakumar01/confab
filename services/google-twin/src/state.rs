@@ -183,6 +183,10 @@ pub struct DriveFile {
     pub trashed: bool,
     /// `users/{id}` the owner shared it with.
     pub shared_with: Vec<String>,
+    /// Role per `shared_with` user (`reader`, `commenter`, `writer`); missing means `reader`.
+    pub roles: BTreeMap<String, String>,
+    /// The role of anyone who has the link, when link sharing is on.
+    pub link_role: Option<String>,
     /// The shared drive it lives in; every twin user is a member of every shared drive.
     pub drive_id: Option<String>,
 }
@@ -209,10 +213,28 @@ impl DriveFile {
                 || self.drive_id.is_some())
     }
 
+    /// `reader`, `commenter`, `writer` or `owner` for `user`, if they have access at all.
+    pub fn role_of(&self, user: &str) -> Option<&str> {
+        if self.owner == user {
+            Some("owner")
+        } else if self.drive_id.is_some() {
+            Some("writer")
+        } else if self.shared_with.iter().any(|u| u == user) {
+            Some(self.roles.get(user).map_or("reader", String::as_str))
+        } else {
+            None
+        }
+    }
+
+    /// Owner, shared-drive member or editor: may rename, move, trash and share.
+    pub fn can_edit(&self, user: &str) -> bool {
+        matches!(self.role_of(user), Some("owner" | "writer"))
+    }
+
     /// The full metadata the Drive view asks for, as seen by `caller`.
     pub fn to_full_json(&self, store: &Store, caller: &str) -> serde_json::Value {
         let owner = store.users.get(&self.owner);
-        let mine = self.owner == caller || self.drive_id.is_some();
+        let mine = self.can_edit(caller);
         let folder = self.content_type == DRIVE_FOLDER;
         let mut v = serde_json::json!({
             "kind": "drive#file",
@@ -223,7 +245,7 @@ impl DriveFile {
             "parents": self.parents,
             "starred": self.starred,
             "trashed": self.trashed,
-            "shared": !self.shared_with.is_empty(),
+            "shared": !self.shared_with.is_empty() || self.link_role.is_some(),
             // note: a Google-shaped link; the twin itself has no Drive web UI to open.
             "webViewLink": format!("https://drive.google.com/{}/{}", if folder { "drive/folders" } else { "file/d" }, self.id),
             "owners": if self.drive_id.is_some() { serde_json::json!([]) } else { serde_json::json!([{
@@ -881,19 +903,41 @@ impl Store {
                     file.shared_with.push(u.clone());
                 }
             }
+            for (u, r) in &p.roles {
+                file.roles.entry(u.clone()).or_insert_with(|| r.clone());
+            }
+            if file.link_role.is_none() {
+                file.link_role = p.link_role.clone();
+            }
         }
         self.drive_files.insert(file.id.clone(), file.clone());
         file
     }
 
-    /// Shares `id` and everything under it with `users`.
+    /// Shares `id` and everything under it with `users` (as readers).
     pub fn share_tree(&mut self, id: &str, users: &[String]) {
+        for u in users {
+            self.set_access(id, u, Some("reader"));
+        }
+    }
+
+    /// Gives `user` (`users/{id}`, or `anyone` for link sharing) `role` on `id` and
+    /// everything under it, or takes their access away when `role` is None.
+    pub fn set_access(&mut self, id: &str, user: &str, role: Option<&str>) {
         let mut stack = vec![id.to_string()];
         while let Some(cur) = stack.pop() {
             if let Some(f) = self.drive_files.get_mut(&cur) {
-                for u in users {
-                    if !f.shared_with.contains(u) {
-                        f.shared_with.push(u.clone());
+                match (user, role) {
+                    ("anyone", r) => f.link_role = r.map(str::to_string),
+                    (u, Some(r)) => {
+                        if !f.shared_with.iter().any(|x| x == u) {
+                            f.shared_with.push(u.to_string());
+                        }
+                        f.roles.insert(u.to_string(), r.to_string());
+                    }
+                    (u, None) => {
+                        f.shared_with.retain(|x| x != u);
+                        f.roles.remove(u);
                     }
                 }
             }

@@ -57,7 +57,8 @@ If a Meet can't be created, Confab falls back to in-app voice, which only reache
 - **Search** by file name and content.
 - **Add**: make folders, upload with the New button or by dropping files on the view, or start a Google Doc, Sheet or Slides in the browser.
 - **Change**: rename, move to another folder or shared drive, star, move to the bin and restore from it.
-- **Open**: preview files in the app. Google Docs, Sheets and Slides preview as PDF. Download, copy the link, or open the file in Google Drive to share it.
+- **Open**: preview files in the app. Google Docs, Sheets and Slides preview as PDF. Download, copy the link, or open the file in Google Drive.
+- **Share**: add people by email as viewer, commenter or editor, with Google's email and an optional message. See who has access, change their role or remove them, and turn link access on or off. Sharing a folder shares everything inside it. Only people who can edit a file can change its sharing.
 - **Permission**: the first time you open Drive, your browser asks once for Drive access. Your chat sign-in stays as it is.
 
 ## Files

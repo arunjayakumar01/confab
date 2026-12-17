@@ -3138,3 +3138,59 @@ async fn drive_sharing_shared_drives_and_export() {
     assert_eq!(status, StatusCode::OK, "{made}");
     assert_eq!(made["driveId"], "drv-1");
 }
+
+#[tokio::test]
+async fn drive_permissions_share_change_and_remove() {
+    let (app, state) = twin();
+    let arun = drive_token(&state, "users/1001");
+    let rahul = drive_token(&state, "users/1003");
+    let (_, made, _) = send(&app, req("POST", "/drive/v3/files", Some(&arun), Some(json!({
+        "name": "Launch", "mimeType": "application/vnd.google-apps.folder", "parents": ["root"]
+    })))).await;
+    let folder = made["id"].as_str().unwrap().to_string();
+    let (_, doc, _) = send(&app, req("POST", "/drive/v3/files", Some(&arun), Some(json!({
+        "name": "Plan", "mimeType": "application/vnd.google-apps.document", "parents": [folder]
+    })))).await;
+    let doc = doc["id"].as_str().unwrap().to_string();
+    let perms = format!("/drive/v3/files/{folder}/permissions");
+
+    // Only the owner to start with; unknown people and roles are refused.
+    let (_, list, _) = send(&app, req("GET", &perms, Some(&arun), None)).await;
+    assert_eq!(list["permissions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["permissions"][0]["role"], "owner");
+    let (status, _, _) = send(&app, req("POST", &perms, Some(&arun), Some(json!({ "type": "user", "role": "writer", "emailAddress": "nobody@x.test" })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = send(&app, req("POST", &perms, Some(&arun), Some(json!({ "type": "user", "role": "owner", "emailAddress": "rahul@prism.test" })))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Rahul cannot share what he cannot see.
+    let (status, _, _) = send(&app, req("POST", &perms, Some(&rahul), Some(json!({ "type": "anyone", "role": "reader" })))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Share as reader: he sees the folder and the doc inside, but cannot rename.
+    let (status, p, _) = send(&app, req("POST", &perms, Some(&arun), Some(json!({ "type": "user", "role": "reader", "emailAddress": "Rahul@prism.test" })))).await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["id"], "1003");
+    let (status, _, _) = send(&app, req("PATCH", &format!("/drive/v3/files/{doc}"), Some(&rahul), Some(json!({ "name": "x" })))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Make him an editor: now he can rename the doc and share it himself.
+    let (status, _, _) = send(&app, req("PATCH", &format!("{perms}/1003"), Some(&arun), Some(json!({ "role": "writer" })))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&app, req("PATCH", &format!("/drive/v3/files/{doc}"), Some(&rahul), Some(json!({ "name": "Plan v2" })))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(&app, req("POST", &format!("/drive/v3/files/{doc}/permissions"), Some(&rahul), Some(json!({ "type": "anyone", "role": "reader" })))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list, _) = send(&app, req("GET", &format!("/drive/v3/files/{doc}/permissions"), Some(&arun), None)).await;
+    let ids: Vec<_> = list["permissions"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["1001", "1003", "anyoneWithLink"]);
+
+    // Link access off, then remove Rahul: the folder and doc are gone for him.
+    let (status, _, _) = send(&app, req("DELETE", &format!("/drive/v3/files/{doc}/permissions/anyoneWithLink"), Some(&arun), None)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(&app, req("DELETE", &format!("{perms}/1001"), Some(&arun), None)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = send(&app, req("DELETE", &format!("{perms}/1003"), Some(&arun), None)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(&app, req("GET", &format!("/drive/v3/files/{doc}/permissions"), Some(&rahul), None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

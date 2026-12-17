@@ -2,7 +2,7 @@
 // note: browser mode is a dev convenience; tokens live in the Rust core on desktop. Here the
 // access token sits in sessionStorage, there is no refresh, and a 401 simply signs you out.
 import type {
-  Account, Attachment, AuthStatus, Availability, Bridge, CalEvent, CalendarEntry, ClientMsg, DriveItem, DrivePage, EventsPage, MeetSpace, SharedDrive, MeetStatus, Membership, Message, Reaction, ServerMsg, ShellEvent, Space, Task, User,
+  Account, Attachment, AuthStatus, Availability, Bridge, CalEvent, CalendarEntry, ClientMsg, DriveItem, DrivePermission, DrivePage, EventsPage, MeetSpace, SharedDrive, MeetStatus, Membership, Message, Reaction, ServerMsg, ShellEvent, Space, Task, User,
 } from "../bridge-types";
 import { uuid } from "../lib/ids";
 import { driveQuery, isGoogleFile } from "../lib/drive";
@@ -443,6 +443,17 @@ export function createBrowserBridge(): Bridge {
       const res = await fetch(`${endpoints.driveApi}${path}`, { headers: { Authorization: `Bearer ${token}` } });
       if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
       return URL.createObjectURL(await res.blob());
+    },
+    drivePermissions: (id) => api<{ permissions?: DrivePermission[] }>("GET", `/drive/v3/files/${encodeURIComponent(id)}/permissions?supportsAllDrives=true&fields=permissions(id,type,role,emailAddress,displayName,photoLink,domain,deleted)`, undefined, undefined, endpoints.driveApi).then((r) => r.permissions ?? []),
+    driveShare(id, email, role, notify, message) {
+      const p = new URLSearchParams({ supportsAllDrives: "true", sendNotificationEmail: String(notify && !!email) });
+      if (notify && email && message?.trim()) p.set("emailMessage", message);
+      const body = email ? { type: "user", role, emailAddress: email.trim() } : { type: "anyone", role, allowFileDiscovery: false };
+      return api<DrivePermission>("POST", `/drive/v3/files/${encodeURIComponent(id)}/permissions?${p}`, body, undefined, endpoints.driveApi);
+    },
+    async driveSetRole(id, pid, role) {
+      const path = `/drive/v3/files/${encodeURIComponent(id)}/permissions/${encodeURIComponent(pid)}?supportsAllDrives=true`;
+      await api<unknown>(role ? "PATCH" : "DELETE", path, role ? { role } : undefined, undefined, endpoints.driveApi);
     },
     createMeet: () => api<MeetSpace>("POST", "/v2/spaces", { config: { accessType: "TRUSTED" } }, undefined, endpoints.meetApi),
     async meetStatus(code): Promise<MeetStatus> {
