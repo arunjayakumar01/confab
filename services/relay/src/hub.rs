@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 
-use dashmap::DashMap;
 use confab_proto::relay::{CustomStatus, PresenceState, ServerMsg};
+use dashmap::DashMap;
 use tokio::sync::mpsc;
 
 pub struct Session {

@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context};
-use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use confab_proto::events::{PubSubMessage, PubSubPush};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 

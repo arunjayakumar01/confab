@@ -8,8 +8,8 @@
 use crate::profile::{AccountInfo, Profile};
 use crate::shell::ShellEvent;
 use crate::{outbox, AppState};
-use dashmap::DashMap;
 use confab_proto::relay::{event_types, ServerMsg};
+use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;

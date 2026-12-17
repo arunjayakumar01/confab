@@ -9,10 +9,10 @@ use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
 use axum::response::Response;
-use futures::stream::{SplitSink, SplitStream};
-use futures::{SinkExt, StreamExt};
 use confab_proto::chat;
 use confab_proto::relay::{ClientMsg, CustomStatus, PresenceState, ServerMsg, TYPING_TTL_MS};
+use futures::stream::{SplitSink, SplitStream};
+use futures::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 
 use crate::hub::{PresenceRecord, Session};
